@@ -19,8 +19,9 @@
 - **Terraform**: one-time bootstrap of cluster-critical infra (this repo). Installs ArgoCD and nothing else.
   Not used for ongoing app state -- avoids Terraform and ArgoCD fighting over the same resources.
 - **ArgoCD**: everything after bootstrap. Points at a git repo, reconciles continuously.
-- **Ansible** (`ansible/`): per-node OS bootstrap for a freshly-installed NUC -- LVM disk resize,
-  DNS pointed at the UDM, static IP. Not used for k3s itself.
+- **Ansible** (`ansible/`): per-node OS bootstrap for a freshly-installed NUC -- apt update/upgrade
+  (with reboot if a new kernel needs it), LVM disk resize, DNS pointed at the UDM, static IP.
+  Not used for k3s itself.
 - **Node joins**: plain `k3s` agent install script per new node, not Terraform, after Ansible bootstrap.
 
 ## Usage

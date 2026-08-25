@@ -1,7 +1,8 @@
 ---
-# Bootstraps a freshly-installed Ubuntu NUC: grows the LVM volume to use the
-# whole disk (works around the installer under-allocating it), points DNS at
-# the UDM, and assigns the node's static IP.
+# Bootstraps a freshly-installed Ubuntu NUC: updates/upgrades packages
+# (rebooting first if that pulls in a new kernel), grows the LVM volume to
+# use the whole disk (works around the installer under-allocating it),
+# points DNS at the UDM, and assigns the node's static IP.
 #
 # Requires sudo, and we deliberately don't use passwordless (NOPASSWD) sudo
 # on these nodes -- so run this with -K to be prompted for the sudo password
@@ -22,6 +23,22 @@
     netplan_config_path: /etc/netplan/00-installer-config.yaml
 
   tasks:
+    - name: Update apt package cache and upgrade all packages
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+        cache_valid_time: 3600
+
+    - name: Check whether a reboot is required (e.g. a new kernel was installed)
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required
+
+    - name: Reboot and wait for the node to come back
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+      when: reboot_required.stat.exists
+
     - name: Check free space in the ubuntu-vg volume group
       ansible.builtin.command: vgs --noheadings --units g -o vg_free ubuntu-vg
       register: vg_free_check
@@ -41,6 +58,12 @@
       ansible.builtin.command: resize2fs /dev/mapper/ubuntu--vg-ubuntu--lv
       when: lv_extend is changed
 
+    - name: Ensure /etc/systemd/resolved.conf.d exists
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        mode: "0755"
+
     - name: Allow systemd-resolved to forward single-label hostnames (so plain "greyskull-N" resolves, not just the FQDN)
       ansible.builtin.copy:
         dest: /etc/systemd/resolved.conf.d/10-single-label.conf
@@ -50,18 +73,35 @@
         mode: "0644"
       notify: Restart systemd-resolved
 
+    # Handlers normally run in a batch at the very end of the play. Force it
+    # to run now instead -- otherwise it'd queue until after the netplan
+    # task below, which changes the node's IP and drops this connection,
+    # leaving the handler stuck restarting a service over a connection
+    # that's already gone.
+    - name: Flush handlers before the IP-changing netplan task
+      ansible.builtin.meta: flush_handlers
+
     - name: Check whether an existing netplan config is present
       ansible.builtin.stat:
         path: "{{ netplan_config_path }}"
       register: existing_netplan
 
-    - name: Back up existing netplan config
+    - name: Check whether a backup already exists
+      ansible.builtin.stat:
+        path: "{{ netplan_config_path }}.bak"
+      register: existing_netplan_bak
+
+    # Only ever back up once, on the very first run -- otherwise a later
+    # idempotent run would overwrite the true original (pre-bootstrap DHCP)
+    # config with a copy of our own static config, destroying the backup's
+    # actual purpose.
+    - name: Back up existing netplan config (first run only)
       ansible.builtin.copy:
         src: "{{ netplan_config_path }}"
         dest: "{{ netplan_config_path }}.bak"
         remote_src: true
         mode: "0600"
-      when: existing_netplan.stat.exists
+      when: existing_netplan.stat.exists and not existing_netplan_bak.stat.exists
 
     - name: Write static IP netplan config
       ansible.builtin.template:
