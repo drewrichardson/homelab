@@ -1,0 +1,15 @@
+# Terraform local state and working files
+.terraform/
+terraform.tfstate
+terraform.tfstate.backup
+*.tfvars
+tfplan
+*.tfplan
+
+# .terraform.lock.hcl is intentionally NOT ignored -- it pins provider
+# versions and should be committed, like a package-lock.json
+
+# Kubeconfigs should live in ~/.kube/, never in this repo
+k3s.yaml
+kubeconfig*
+*.kubeconfig

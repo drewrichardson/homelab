@@ -3,10 +3,15 @@
 ## Status
 - [x] Node 1 (greyskull-1) up, Ubuntu 26.04, k3s control plane, static IP 192.168.1.246
 - [ ] Nodes 2 & 3 - waiting on power adapters, will join via k3s agent script + token (not Terraform)
-- [ ] Terraform bootstrap - installs ArgoCD (this repo)
+- [x] Terraform bootstrap - installs ArgoCD (this repo)
 - [ ] ArgoCD app-of-apps repo - takes over everything after this point
 - [ ] Sealed Secrets - encrypt-in-git secrets; back up the private key outside the cluster once installed
 - [ ] Prometheus stack - via Helm, through ArgoCD, not the OS installer
+- [ ] MinIO (self-hosted, via ArgoCD) - once up, migrate Terraform state from local file to
+      the `s3` backend pointed at MinIO's S3-compatible endpoint (`terraform init -migrate-state`).
+      Not done from the start because MinIO itself will run on this cluster -- chicken-and-egg
+      with the bootstrap run. Explicitly not storing state in git: it contains resource attributes
+      in plaintext (secrets included) and git has no locking, so concurrent applies could corrupt it.
 
 ## Division of responsibility
 - **Terraform**: one-time bootstrap of cluster-critical infra (this repo). Installs ArgoCD and nothing else.
