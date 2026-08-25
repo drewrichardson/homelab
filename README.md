@@ -2,7 +2,9 @@
 
 ## Status
 - [x] Node 1 (greyskull-1) up, Ubuntu 26.04, k3s control plane, static IP 192.168.1.246
-- [ ] Nodes 2 & 3 - waiting on power adapters, will join via k3s agent script + token (not Terraform)
+- [x] Node 2 (greyskull-2) up, Ubuntu 26.04, static IP 192.168.1.247, disk resized, not yet joined to k3s
+- [ ] Node 3 (greyskull-3) - waiting on hardware; bootstrap now automated, see `ansible/`
+- [ ] Nodes join k3s via the plain k3s agent install script + token (not Terraform)
 - [x] Terraform bootstrap - installs ArgoCD (this repo)
 - [ ] ArgoCD app-of-apps repo - takes over everything after this point
 - [ ] Sealed Secrets - encrypt-in-git secrets; back up the private key outside the cluster once installed
@@ -17,10 +19,13 @@
 - **Terraform**: one-time bootstrap of cluster-critical infra (this repo). Installs ArgoCD and nothing else.
   Not used for ongoing app state -- avoids Terraform and ArgoCD fighting over the same resources.
 - **ArgoCD**: everything after bootstrap. Points at a git repo, reconciles continuously.
-- **Node joins**: plain `k3s` agent install script per new node, not Terraform. Ansible is the right tool
-  if this needs automating later.
+- **Ansible** (`ansible/`): per-node OS bootstrap for a freshly-installed NUC -- LVM disk resize,
+  DNS pointed at the UDM, static IP. Not used for k3s itself.
+- **Node joins**: plain `k3s` agent install script per new node, not Terraform, after Ansible bootstrap.
 
 ## Usage
+
+### Terraform (ArgoCD bootstrap)
 1. Check the ArgoCD chart version in `variables.tf` against the latest release before applying:
    https://github.com/argoproj/argo-helm/releases
 2. `terraform init`
@@ -28,3 +33,33 @@
 4. `terraform apply`
 5. Get the initial admin password:
    `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d`
+
+### Ansible (new node bootstrap)
+Prereqs before running:
+1. Ubuntu installed, your SSH public key added to the node manually
+   (`ssh-copy-id -i ~/.ssh/id_ed25519.pub drew@<node's current DHCP IP>`) -- there's no way around
+   this one manual step for a brand-new node.
+2. **Switch the node off `sudo-rs` before running Ansible.** Ubuntu 26.04 defaults `/usr/bin/sudo`
+   to `sudo-rs` (Canonical's Rust reimplementation), whose custom-prompt (`-p`) handling isn't
+   compatible with how Ansible detects the sudo password prompt -- every run hangs and times out
+   waiting for a prompt it'll never see, no matter the timeout value. Classic GNU sudo ships
+   alongside it under `/usr/bin/sudo.ws`; switch to it once per node:
+   `sudo update-alternatives --set sudo /usr/bin/sudo.ws` (reversible via
+   `sudo update-alternatives --config sudo`).
+3. Add a `inventory/host_vars/<hostname>.yml` for the node (static IP/gateway/DNS) if it doesn't
+   already exist, and an entry in `inventory/hosts.yml` with its intended final static IP.
+
+Sudo on the nodes is intentionally not passwordless -- `-K` prompts for it once per run:
+
+```
+cd ansible
+ansible-playbook playbooks/bootstrap_node.yml --limit greyskull-3 \
+  -e ansible_host=<node's current DHCP IP> -K
+```
+
+Re-running against an already-bootstrapped node is safe (idempotent) -- it should report
+`changed=0`. Note the netplan task always intentionally shows the SSH connection dropping as
+expected when the IP actually changes -- that run applies directly via `netplan apply`, not
+`netplan try`, since there's no one there to press Enter and confirm a `try` in an unattended run
+(an unconfirmed `try` silently reverts after its timeout, which is exactly what happened once
+during initial development of this playbook).

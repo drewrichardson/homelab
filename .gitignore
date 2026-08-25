@@ -13,3 +13,6 @@ tfplan
 k3s.yaml
 kubeconfig*
 *.kubeconfig
+
+# Ansible retry files
+*.retry

@@ -1,0 +1,89 @@
+---
+# Bootstraps a freshly-installed Ubuntu NUC: grows the LVM volume to use the
+# whole disk (works around the installer under-allocating it), points DNS at
+# the UDM, and assigns the node's static IP.
+#
+# Requires sudo, and we deliberately don't use passwordless (NOPASSWD) sudo
+# on these nodes -- so run this with -K to be prompted for the sudo password
+# once, up front, for the whole run:
+#
+#   ansible-playbook playbooks/bootstrap_node.yml --limit greyskull-3 \
+#     -e ansible_host=<node's current DHCP IP> -K
+#
+# ansible_host is overridden on the command line (not edited into inventory)
+# because a brand-new node is still on DHCP when this first runs -- its
+# static_ip (from host_vars) is the *target*, not yet how we reach it.
+
+- name: Bootstrap network config on a NUC node
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    netplan_config_path: /etc/netplan/00-installer-config.yaml
+
+  tasks:
+    - name: Check free space in the ubuntu-vg volume group
+      ansible.builtin.command: vgs --noheadings --units g -o vg_free ubuntu-vg
+      register: vg_free_check
+      changed_when: false
+      failed_when: false
+
+    - name: Extend logical volume to use all free space (no-op if already full)
+      ansible.builtin.command: lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
+      register: lv_extend
+      changed_when: "'successfully resized' in lv_extend.stdout"
+      failed_when: >
+        lv_extend.rc != 0 and
+        'matches existing size' not in lv_extend.stdout
+      when: vg_free_check.rc == 0
+
+    - name: Grow ext4 filesystem to match the extended logical volume
+      ansible.builtin.command: resize2fs /dev/mapper/ubuntu--vg-ubuntu--lv
+      when: lv_extend is changed
+
+    - name: Allow systemd-resolved to forward single-label hostnames (so plain "greyskull-N" resolves, not just the FQDN)
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/10-single-label.conf
+        content: |
+          [Resolve]
+          ResolveUnicastSingleLabel=yes
+        mode: "0644"
+      notify: Restart systemd-resolved
+
+    - name: Check whether an existing netplan config is present
+      ansible.builtin.stat:
+        path: "{{ netplan_config_path }}"
+      register: existing_netplan
+
+    - name: Back up existing netplan config
+      ansible.builtin.copy:
+        src: "{{ netplan_config_path }}"
+        dest: "{{ netplan_config_path }}.bak"
+        remote_src: true
+        mode: "0600"
+      when: existing_netplan.stat.exists
+
+    - name: Write static IP netplan config
+      ansible.builtin.template:
+        src: ../templates/netplan-static.yaml.j2
+        dest: "{{ netplan_config_path }}"
+        mode: "0600"
+      register: netplan_written
+
+    # No interactive terminal here to confirm `netplan try`, and an
+    # unconfirmed `try` always reverts after its timeout -- so we apply
+    # directly. The IP is about to change out from under this SSH
+    # connection, which is expected: fire-and-forget with async/poll:0 and
+    # don't fail the play on the connection drop that follows.
+    - name: Apply netplan (SSH connection will likely drop here -- expected)
+      ansible.builtin.command: netplan apply
+      when: netplan_written is changed
+      async: 1
+      poll: 0
+      ignore_errors: true
+
+  handlers:
+    - name: Restart systemd-resolved
+      ansible.builtin.systemd_service:
+        name: systemd-resolved
+        state: restarted
