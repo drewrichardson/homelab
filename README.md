@@ -3,8 +3,9 @@
 ## Status
 - [x] Node 1 (greyskull-1) up, Ubuntu 26.04, k3s control plane, static IP 192.168.1.246
 - [x] Node 2 (greyskull-2) up, Ubuntu 26.04, static IP 192.168.1.247, disk resized, not yet joined to k3s
-- [ ] Node 3 (greyskull-3) - waiting on hardware; bootstrap now automated, see `ansible/`
-- [ ] Nodes join k3s via the plain k3s agent install script + token (not Terraform)
+- [x] Node 3 (greyskull-3) up, Ubuntu 26.04, static IP 192.168.1.248, bootstrapped via `ansible/`,
+      not yet joined to k3s
+- [ ] Nodes 2 & 3 join k3s via the plain k3s agent install script + token (not Terraform)
 - [x] Terraform bootstrap - installs ArgoCD (this repo)
 - [ ] ArgoCD app-of-apps repo - takes over everything after this point
 - [ ] Sealed Secrets - encrypt-in-git secrets; back up the private key outside the cluster once installed
