@@ -58,6 +58,22 @@
       ansible.builtin.command: resize2fs /dev/mapper/ubuntu--vg-ubuntu--lv
       when: lv_extend is changed
 
+    - name: Install lm-sensors (exposes hardware sensors, incl. CPU temperature)
+      ansible.builtin.apt:
+        name: lm-sensors
+        state: present
+
+    - name: Load the coretemp kernel module now
+      ansible.builtin.modprobe:
+        name: coretemp
+        state: present
+
+    - name: Load coretemp on every boot
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/coretemp.conf
+        content: "coretemp\n"
+        mode: "0644"
+
     - name: Ensure /etc/systemd/resolved.conf.d exists
       ansible.builtin.file:
         path: /etc/systemd/resolved.conf.d
