@@ -8,14 +8,17 @@
       Terraform). Nodes 2 & 3 are temporarily powered down after this -- wrong physical spot yet --
       k3s-agent is enabled on boot so they'll rejoin automatically once relocated and powered on.
 - [x] Terraform bootstrap - installs ArgoCD (this repo)
-- [ ] ArgoCD app-of-apps repo - takes over everything after this point
+- [x] ArgoCD app-of-apps repo - [homelab-apps](https://github.com/drewrichardson/homelab-apps),
+      takes over everything after this point (Home Assistant, kube-prometheus-stack, MinIO, ...)
 - [ ] Sealed Secrets - encrypt-in-git secrets; back up the private key outside the cluster once installed
-- [ ] Prometheus stack - via Helm, through ArgoCD, not the OS installer
-- [ ] MinIO (self-hosted, via ArgoCD) - once up, migrate Terraform state from local file to
-      the `s3` backend pointed at MinIO's S3-compatible endpoint (`terraform init -migrate-state`).
-      Not done from the start because MinIO itself will run on this cluster -- chicken-and-egg
-      with the bootstrap run. Explicitly not storing state in git: it contains resource attributes
-      in plaintext (secrets included) and git has no locking, so concurrent applies could corrupt it.
+- [x] Prometheus stack - via Helm, through ArgoCD (see homelab-apps)
+- [x] MinIO (self-hosted, via ArgoCD, see homelab-apps) - Terraform state migrated from local file
+      to the `s3` backend (`backend.tf`) pointed at MinIO's S3-compatible endpoint at `http://minio`.
+      Credentials are a dedicated MinIO user scoped to read/write on just the `terraform-state`
+      bucket (not the MinIO root user), passed via `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` env
+      vars -- never in `backend.tf` itself. Explicitly wasn't stored in git from the start: state
+      contains resource attributes in plaintext (secrets included) and git has no locking, so
+      concurrent applies could corrupt it.
 
 ## Division of responsibility
 - **Terraform**: one-time bootstrap of cluster-critical infra (this repo). Installs ArgoCD and nothing else.
@@ -29,6 +32,12 @@
 ## Usage
 
 ### Terraform (ArgoCD bootstrap)
+State lives in MinIO (`backend.tf`), not locally -- export credentials for the scoped
+`terraform-state` MinIO user before running any Terraform command:
+```
+export AWS_ACCESS_KEY_ID="terraform-state"
+export AWS_SECRET_ACCESS_KEY="<from your password manager>"
+```
 1. Check the ArgoCD chart version in `variables.tf` against the latest release before applying:
    https://github.com/argoproj/argo-helm/releases
 2. `terraform init`
