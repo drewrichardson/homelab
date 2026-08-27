@@ -1,4 +1,5 @@
 terraform {
+  # Atlantis test PR -- comment-only change, no actual diff. Safe to merge/discard.
   required_version = ">= 1.15"
 
   required_providers {
