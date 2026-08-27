@@ -6,3 +6,12 @@ projects:
     autoplan:
       when_modified: ["*.tf", "*.tfvars"]
       enabled: true
+  # Per-PR ephemeral workspace, same dir/code, isolated state -- this is the
+  # actual mechanism for per-branch/MR deployments in Atlantis. In practice
+  # this project list would be generated dynamically (workspace name derived
+  # from the PR number/branch) rather than hand-declared per PR like this.
+  - name: homelab-pr-2
+    dir: .
+    workspace: pr-2
+    autoplan:
+      enabled: false
