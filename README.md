@@ -10,7 +10,11 @@
 - [x] Terraform bootstrap - installs ArgoCD (this repo)
 - [x] ArgoCD app-of-apps repo - [homelab-apps](https://github.com/drewrichardson/homelab-apps),
       takes over everything after this point (Home Assistant, kube-prometheus-stack, MinIO, ...)
-- [ ] Sealed Secrets - encrypt-in-git secrets; back up the private key outside the cluster once installed
+- [x] Sealed Secrets - encrypt-in-git secrets (see homelab-apps). Controller's private key backed up
+      as a document in 1Password ("Homelab - Sealed Secrets Master Key", Private vault) --
+      losing this with no backup makes every SealedSecret in git permanently undecryptable, so if
+      the controller is ever reinstalled from scratch, restore this key first via
+      `kubectl apply -f <restored-key>.yaml` before anything else touches sealed-secrets.
 - [x] Prometheus stack - via Helm, through ArgoCD (see homelab-apps)
 - [x] MinIO (self-hosted, via ArgoCD, see homelab-apps) - Terraform state migrated from local file
       to the `s3` backend (`backend.tf`) pointed at MinIO's S3-compatible endpoint at `http://minio`.
