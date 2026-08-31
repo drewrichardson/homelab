@@ -1,12 +1,56 @@
 # Homelab k3s Cluster - IaC
 
 ## Status
-- [x] Node 1 (greyskull-1) up, Ubuntu 26.04, k3s control plane, static IP 192.168.1.246
-- [x] Node 2 (greyskull-2) up, Ubuntu 26.04, static IP 192.168.1.247, joined k3s as agent
-- [x] Node 3 (greyskull-3) up, Ubuntu 26.04, static IP 192.168.1.248, joined k3s as agent
+- [x] Node 1 (greyskull-1) up, Ubuntu 26.04, k3s control plane, static IP 10.20.30.246
+- [x] Node 2 (greyskull-2) up, Ubuntu 26.04, static IP 10.20.30.247, joined k3s as agent
+- [x] Node 3 (greyskull-3) up, Ubuntu 26.04, static IP 10.20.30.248, joined k3s as agent
 - [x] Full 3-node k3s cluster online (joined via the plain k3s agent install script + token, not
-      Terraform). Nodes 2 & 3 are temporarily powered down after this -- wrong physical spot yet --
-      k3s-agent is enabled on boot so they'll rejoin automatically once relocated and powered on.
+      Terraform).
+- [x] Home LAN renumbered from `192.168.1.0/24` to `10.20.30.0/24` (all three nodes keep their old
+      last-octet, e.g. `.246`). Root cause: `192.168.1.0/24` is one of the two most common default
+      subnets on consumer routers, so connecting to the VPN from a network that happened to share it
+      made macOS's routing table ambiguous -- it consistently preferred the physical interface over
+      the tunnel for that address space (confirmed via `netstat -rn`: a rejected route to the node,
+      out `en0` not `utun4`). No client-side fix is reliable while both networks share an address
+      space; `10.20.30.0/24` is distinctive enough to avoid that collision going forward.
+      Migration notes, since this touches a lot at once on a flat network with no VLANs:
+        - Cutover order matters. The UDM's LAN subnet is shared by every device on the network, not
+          just the three NUCs -- changing it strands any statically-configured device (the NUCs)
+          instantly, even though they're still on the same physical switch. Bridge: add a temporary
+          secondary IP in the old subnet on the controlling machine (`sudo ifconfig en0 alias
+          192.168.1.50/24`) to keep L2 reachability to the NUCs while migrating them one at a time,
+          then remove it once done.
+        - `sudo-rs` (Ubuntu 26.04's default sudo) reverted back from the GNU `sudo` pin made during
+          original bootstrap -- almost certainly because this same Ansible playbook's first task is a
+          full `apt upgrade`, and a `sudo-rs` package update re-registered itself as the higher-priority
+          `update-alternatives` choice. Same fix as before (`update-alternatives --set sudo
+          /usr/bin/sudo.ws`), just needed again per node.
+        - The full playbook's `apt upgrade` step needs real internet access, which a node doesn't have
+          the instant its gateway address stops existing. Used `--start-at-task "Check whether an
+          existing netplan config is present"` to skip straight to the (internet-independent) netplan
+          tasks for the actual cutover; the skipped apt/LVM/lm-sensors tasks are all idempotent and
+          get picked up on a normal full run once the node has real internet again.
+        - `netplan apply`'s fire-and-forget async task (`poll: 0`, `ignore_errors: true`) can silently
+          not take effect with no visible failure in the Ansible output -- confirmed once by checking
+          the node directly (`ip addr`, journal) and finding nothing had changed. Running `sudo netplan
+          apply` directly over SSH surfaces the real behavior (and can itself hang with no output, since
+          it's pulling the address out from under the very SSH session running it -- expected, not a bug).
+        - k3s's own server TLS certificate only has the SANs it was generated with baked in --
+          `kubectl` connections to the new IP failed x509 verification until `/etc/rancher/k3s/config.yaml`
+          got a `tls-san` entry for the new address and `k3s` was restarted to regenerate it.
+        - Each node's `k3s-agent` has its own separate config -- `/etc/systemd/system/k3s-agent.service.env`
+          (root-only, holds `K3S_URL`) -- pointing at the control plane's *old* IP, unrelated to the
+          node's own address changing correctly. Needed a manual edit + `systemctl restart k3s-agent`
+          per agent node; even then, `k3s-agent`'s `Type=notify` restart can report `Job ... failed`
+          while `Restart=always` quietly retries it to a real success a few seconds later -- checked the
+          journal directly rather than trusting that one message.
+        - CoreDNS forwards to whatever `/etc/resolv.conf` was inside its own pod at creation time -- a
+          snapshot from before the migration, never re-read since (same class of bug as the Prometheus
+          Operator's CRD-caching issue below: config read once at startup, never refreshed). Every
+          upstream DNS lookup timed out until `kubectl rollout restart deployment coredns -n kube-system`.
+        - `argocd-repo-server` crash-looped throughout the DNS outage (it needs to reach `github.com` to
+          render manifests) and didn't self-recover once DNS was fixed -- needed its pod deleted to
+          break out of `CrashLoopBackOff`'s backoff window.
 - [x] Terraform bootstrap - installs ArgoCD (this repo)
 - [x] ArgoCD app-of-apps repo - [homelab-apps](https://github.com/drewrichardson/homelab-apps),
       takes over everything after this point (Home Assistant, kube-prometheus-stack, MinIO, ...)
