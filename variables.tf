@@ -9,3 +9,14 @@ variable "argocd_namespace" {
   type        = string
   default     = "argocd"
 }
+
+variable "argocd_oidc_client_secret" {
+  description = <<-EOT
+    Client secret for the "argocd" client in the "homelab" Keycloak realm
+    (SSO login). Not committed anywhere -- supply via TF_VAR_argocd_oidc_client_secret
+    or a local, gitignored *.tfvars file. Value is stored in 1Password
+    ("Homelab - ArgoCD OIDC Client").
+  EOT
+  type        = string
+  sensitive   = true
+}

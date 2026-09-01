@@ -1,0 +1,33 @@
+{# Managed by Ansible -- see ansible/playbooks/setup_sssd.yml. Do not edit by hand. #}
+[sssd]
+services = nss, pam
+domains = homelab.local
+
+[domain/homelab.local]
+id_provider = ldap
+auth_provider = ldap
+ldap_uri = ldap://{{ ldap_clusterip }}:389
+ldap_search_base = {{ ldap_base_dn }}
+ldap_user_search_base = ou=people,{{ ldap_base_dn }}
+ldap_group_search_base = ou=groups,{{ ldap_base_dn }}
+ldap_schema = rfc2307
+ldap_id_use_start_tls = false
+# ldap_id_use_start_tls above only covers the search/ID connection --
+# authentication tries STARTTLS regardless and fails outright (confirmed via
+# /var/log/sssd/sssd_homelab.local.log: "START TLS result: Protocol
+# error(2), unsupported extended operation", then the whole domain marked
+# offline). openldap has TLS off entirely (Phase 1 decision -- traffic
+# never leaves the cluster network, same reasoning as Grafana/MinIO's
+# plain-HTTP ingress), so this needs its own explicit opt-out.
+ldap_auth_disable_tls_never_use_in_production = true
+cache_credentials = true
+enumerate = false
+
+# Anonymous bind isn't permitted (confirmed: an unauthenticated ldapsearch
+# for this same base DN returns "32 No such object", not an empty result --
+# the directory won't even reveal the entry exists). This bind is only used
+# for directory *searches* (looking up users/groups); an actual login still
+# authenticates as the user themselves via their own LDAP password.
+ldap_default_bind_dn = {{ ldap_bind_dn }}
+ldap_default_authtok_type = password
+ldap_default_authtok = {{ ldap_bind_password }}

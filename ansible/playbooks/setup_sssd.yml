@@ -1,0 +1,110 @@
+---
+# Configures SSSD + PAM on a NUC so SSH authenticates against the same LDAP
+# directory used for ArgoCD/Grafana SSO (see homelab-apps' openldap
+# Application) -- the "same identity everywhere" goal, last piece.
+#
+# LDAP is reached via its Kubernetes ClusterIP directly, not a
+# NodePort/LoadBalancer -- confirmed reachable from every node's own network
+# stack (not just from pods), since kube-proxy's iptables rules apply to
+# node-originated traffic too. The ClusterIP is stable in practice (survives
+# normal `helm upgrade`/ArgoCD syncs; only changes if the Service object
+# itself is deleted and recreated, which the openldap chart doesn't support
+# pinning against) -- if it ever changes, update ldap_clusterip below and
+# re-run.
+#
+# Requires sudo, run with -K:
+#
+#   ansible-playbook playbooks/setup_sssd.yml --limit greyskull-1 -K
+
+- name: Configure SSSD + PAM for LDAP-backed SSH
+  hosts: all
+  become: true
+  vars:
+    ldap_clusterip: "10.43.143.76"
+    ldap_base_dn: "dc=homelab,dc=local"
+    ldap_bind_dn: "cn=admin,{{ ldap_base_dn }}"
+    # Pulled live from the cluster at run time, on the control machine (not
+    # the managed node) -- never written to git, never typed by hand.
+    ldap_bind_password: "{{ lookup('pipe', 'kubectl -n openldap get secret openldap-credentials -o jsonpath={.data.LDAP_ADMIN_PASSWORD} | base64 --decode') }}"
+
+  tasks:
+    - name: Install SSSD + PAM/NSS integration packages
+      ansible.builtin.apt:
+        name:
+          - sssd
+          - sssd-ldap
+          - libnss-sss
+          - libpam-sss
+        state: present
+        update_cache: true
+
+    - name: Write sssd.conf
+      ansible.builtin.template:
+        src: ../templates/sssd.conf.j2
+        dest: /etc/sssd/sssd.conf
+        owner: root
+        group: root
+        # sssd refuses to start if this is any wider than 0600 -- it's a
+        # config-sanity check baked into the daemon itself, not a normal
+        # permissions default.
+        mode: "0600"
+      notify: Restart sssd
+
+    # nsswitch.conf isn't managed by pam-auth-update (that only touches
+    # /etc/pam.d/common-*) and installing libnss-sss doesn't reliably wire
+    # it up either -- its postinst debconf prompt for this gets silently
+    # skipped under Ansible's non-interactive apt. Set explicitly instead
+    # of hoping the package did it.
+    - name: Add sss to nsswitch.conf passwd/group/shadow sources
+      ansible.builtin.lineinfile:
+        path: /etc/nsswitch.conf
+        regexp: "^{{ item }}:"
+        line: "{{ item }}:         files sss"
+      loop:
+        - passwd
+        - group
+        - shadow
+
+    - name: Check whether the sss PAM profile is already enabled
+      ansible.builtin.command: grep -q pam_sss.so /etc/pam.d/common-auth
+      register: sss_pam_check
+      changed_when: false
+      failed_when: false
+
+    - name: Enable the sss profile for NSS + PAM
+      ansible.builtin.command: pam-auth-update --enable sss
+      when: sss_pam_check.rc != 0
+
+    - name: Auto-create home directories on first login
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/common-session
+        line: "session optional pam_mkhomedir.so skel=/etc/skel umask=0077"
+        state: present
+
+    # LDAP users authenticate with a password over SSH (no SSH key on file
+    # for them) -- separate from KbdInteractiveAuthentication, which stays
+    # off. Existing key-based access for drew is unaffected either way.
+    - name: Enable SSH password authentication (needed for LDAP users)
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/60-password-auth.conf
+        content: |
+          PasswordAuthentication yes
+        mode: "0644"
+      notify: Restart sshd
+
+    - name: Enable and start sssd
+      ansible.builtin.systemd_service:
+        name: sssd
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart sssd
+      ansible.builtin.systemd_service:
+        name: sssd
+        state: restarted
+
+    - name: Restart sshd
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: restarted

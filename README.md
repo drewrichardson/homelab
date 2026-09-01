@@ -134,3 +134,37 @@ expected when the IP actually changes -- that run applies directly via `netplan 
 `netplan try`, since there's no one there to press Enter and confirm a `try` in an unattended run
 (an unconfirmed `try` silently reverts after its timeout, which is exactly what happened once
 during initial development of this playbook).
+
+### Ansible (SSSD/PAM -- LDAP-backed SSH)
+The last piece of the "same identity everywhere" goal from the Keycloak/LDAP work (see
+`homelab-apps`' README): SSH now authenticates against the same LDAP directory as ArgoCD/Grafana
+SSO, on top of (not instead of) the existing key-based access for `drew`.
+
+```
+cd ansible
+ansible-playbook playbooks/setup_sssd.yml --limit greyskull-1 -K
+```
+
+LDAP is reached via its Kubernetes ClusterIP directly (`10.43.143.76`, hardcoded in the playbook) --
+confirmed reachable from every node's own network stack, not just from pods, since kube-proxy's
+iptables rules apply to node-originated traffic too. No NodePort/LoadBalancer needed. The bind
+password for directory searches is pulled live from the cluster via a `lookup('pipe', 'kubectl ...
+')` at playbook-run time -- never written to git, never typed by hand.
+
+**Two real bugs hit verifying this end to end** (verification meant an actual `ssh testuser@<node>`
+login with the real LDAP password via `sshpass`, not just checking that `sssd` was `active`):
+
+1. **NSS lookups (`getent passwd testuser`) came back completely empty**, despite `sssd` running
+   with no errors. Cause: OpenLDAP doesn't permit anonymous binds (confirmed: an unauthenticated
+   `ldapsearch` for the same base DN returns `32 No such object`, not an empty result -- the
+   directory won't even reveal the entry exists). SSSD needs its own authenticated bind for
+   directory *searches*, separate from the actual user's own login bind -- added via
+   `ldap_default_bind_dn`/`ldap_default_authtok` in `templates/sssd.conf.j2`.
+2. **SSH login failed with `pam_sss: ... 6 (Permission denied)`** even after fixing #1 and
+   confirming the exact same password worked via a direct `ldapwhoami` bind from the same node.
+   `/var/log/sssd/sssd_homelab.local.log` showed the real cause: `START TLS result: Protocol
+   error(2), unsupported extended operation`, then the whole LDAP domain marked offline.
+   `ldap_id_use_start_tls = false` (already set) only covers the search/ID connection --
+   *authentication* attempts STARTTLS regardless and fails outright, since `openldap` has TLS off
+   entirely (a Phase 1 decision, traffic never leaves the cluster network). Needs its own explicit,
+   deliberately scary-named opt-out: `ldap_auth_disable_tls_never_use_in_production = true`.
