@@ -81,18 +81,29 @@
 
 ### Terraform (ArgoCD bootstrap)
 State lives in MinIO (`backend.tf`), not locally -- export credentials for the scoped
-`terraform-state` MinIO user before running any Terraform command:
+`terraform-state` MinIO user before running any Terraform command. SSO also needs the ArgoCD OIDC
+client secret (see below):
 ```
 export AWS_ACCESS_KEY_ID="terraform-state"
 export AWS_SECRET_ACCESS_KEY="<from your password manager>"
+export TF_VAR_argocd_oidc_client_secret="<from your password manager -- 'Homelab - ArgoCD OIDC Client'>"
 ```
 1. Check the ArgoCD chart version in `variables.tf` against the latest release before applying:
    https://github.com/argoproj/argo-helm/releases
 2. `terraform init`
 3. `terraform plan`
 4. `terraform apply`
-5. Get the initial admin password:
+5. Get the initial admin password (fallback -- normal login is SSO via Keycloak now):
    `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d`
+
+ArgoCD's SSO config (OIDC against Keycloak, ingress, RBAC) lives directly in `main.tf`'s `helm_release`
+values rather than in `homelab-apps`, even though everything else app-level lives there -- Terraform
+already owns the `argo-cd` Helm release, and `argocd-cm`/`argocd-secret` are objects that release
+renders. An ArgoCD Application patching those same objects from `homelab-apps` would fight this Helm
+release on every reconciliation, the exact Terraform/ArgoCD collision the repo split is meant to
+avoid. See `homelab-apps`' README for the real bugs hit getting SSO working end to end (a wrong
+Keycloak component `parentId`, ArgoCD RBAC's actual subject-matching claim not being what the docs'
+example implies, Grafana's OAuth redirect URL and role-sync quirks).
 
 ### Ansible (new node bootstrap)
 Prereqs before running:
