@@ -1,6 +1,16 @@
 {# Managed by Ansible -- see ansible/playbooks/setup_sssd.yml. Do not edit by hand. #}
 [sssd]
-services = nss, pam
+# ssh is its own separate SSSD responder specifically for serving
+# sshPublicKey lookups (sss_ssh_authorizedkeys talks to it directly) --
+# distinct from nss/pam. Without it listed here, that responder never
+# starts, so sss_ssh_authorizedkeys returns nothing (exit 0, no output --
+# not an error) even though the key is right there in LDAP.
+#
+# ifp (InfoPipe, the D-Bus responder) is also required -- confirmed via
+# `sssctl user-checks <user> -s ssh`: "InfoPipe User lookup ... failed".
+# Modern sss_ssh_authorizedkeys fetches keys over D-Bus through ifp, not
+# directly through the ssh responder's socket alone.
+services = nss, pam, ssh, ifp
 domains = homelab.local
 
 [domain/homelab.local]
@@ -11,6 +21,11 @@ ldap_search_base = {{ ldap_base_dn }}
 ldap_user_search_base = ou=people,{{ ldap_base_dn }}
 ldap_group_search_base = ou=groups,{{ ldap_base_dn }}
 ldap_schema = rfc2307
+ldap_user_ssh_public_key = sshPublicKey
+# ldap_user_ssh_public_key alone tells SSSD what to treat as the SSH key
+# *if* it's already cached -- it doesn't request that attribute in the
+# actual LDAP search on its own. This does.
+ldap_user_extra_attrs = sshPublicKey
 ldap_id_use_start_tls = false
 # ldap_id_use_start_tls above only covers the search/ID connection --
 # authentication tries STARTTLS regardless and fails outright (confirmed via
@@ -31,3 +46,9 @@ enumerate = false
 ldap_default_bind_dn = {{ ldap_bind_dn }}
 ldap_default_authtok_type = password
 ldap_default_authtok = {{ ldap_bind_password }}
+
+[ifp]
+# ifp restricts which attributes it'll expose over D-Bus by default --
+# sshPublicKey needs to be explicitly allowlisted here too, on top of
+# being requested via ldap_user_extra_attrs above.
+user_attributes = +sshPublicKey

@@ -33,6 +33,7 @@
         name:
           - sssd
           - sssd-ldap
+          - sssd-tools    # provides sss_ssh_authorizedkeys
           - libnss-sss
           - libpam-sss
         state: present
@@ -81,14 +82,28 @@
         line: "session optional pam_mkhomedir.so skel=/etc/skel umask=0077"
         state: present
 
-    # LDAP users authenticate with a password over SSH (no SSH key on file
-    # for them) -- separate from KbdInteractiveAuthentication, which stays
-    # off. Existing key-based access for drew is unaffected either way.
-    - name: Enable SSH password authentication (needed for LDAP users)
+    # Password auth as a fallback for LDAP users without a key on file
+    # (e.g. testuser) -- separate from KbdInteractiveAuthentication, which
+    # stays off. SSH tries publickey first regardless, so this doesn't
+    # change behavior for anyone who does have a key.
+    - name: Enable SSH password authentication (fallback for LDAP users)
       ansible.builtin.copy:
         dest: /etc/ssh/sshd_config.d/60-password-auth.conf
         content: |
           PasswordAuthentication yes
+        mode: "0644"
+      notify: Restart sshd
+
+    # Serves SSH public keys stored on the LDAP entry's sshPublicKey
+    # attribute (openssh-lpk schema, already loaded on the openldap chart's
+    # image) -- lets LDAP users authenticate by key instead of password,
+    # same as local accounts.
+    - name: Enable SSH key lookup via SSSD (sshPublicKey attribute in LDAP)
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/50-ldap-authorized-keys.conf
+        content: |
+          AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
+          AuthorizedKeysCommandUser nobody
         mode: "0644"
       notify: Restart sshd
 

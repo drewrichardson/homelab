@@ -168,3 +168,58 @@ login with the real LDAP password via `sshpass`, not just checking that `sssd` w
    *authentication* attempts STARTTLS regardless and fails outright, since `openldap` has TLS off
    entirely (a Phase 1 decision, traffic never leaves the cluster network). Needs its own explicit,
    deliberately scary-named opt-out: `ldap_auth_disable_tls_never_use_in_production = true`.
+
+**Full migration -- SSH now goes through LDAP too, key-based, not just password.** Original plan was
+password-only for LDAP users (real accounts kept using local key-based SSH). Went back and did the
+full migration: LDAP-stored SSH keys (`sshPublicKey` attribute, `openssh-lpk` schema -- already loaded
+on the openldap chart's image, no schema changes needed) plus `sss_ssh_authorizedkeys` wired into
+`sshd` via `AuthorizedKeysCommand`, so key auth works identically to before, just resolved through
+SSSD instead of a local `authorized_keys` file.
+
+*Config needed for key lookup specifically* (on top of everything above):
+- `ldap_user_ssh_public_key = sshPublicKey` -- tells SSSD which attribute holds the key
+- `ldap_user_extra_attrs = sshPublicKey` -- actually requests that attribute in the LDAP search;
+  the option above alone only tells SSSD what to *treat* as the key *if* already cached, doesn't
+  request it
+- `services = nss, pam, ssh, ifp` -- `ssh` and `ifp` (InfoPipe, the D-Bus responder) are separate
+  SSSD responders from `nss`/`pam`; without both, `sss_ssh_authorizedkeys` returns nothing (exit 0,
+  no output -- not an error) even though the key is right there in LDAP
+- `[ifp]` section, `user_attributes = +sshPublicKey` -- `ifp` restricts which attributes it exposes
+  over D-Bus by default; needs its own explicit allowlist on top of the LDAP-search-side config
+- `sssd-tools` package -- provides the `sss_ssh_authorizedkeys` binary itself, easy to miss since
+  `sssd`/`sssd-ldap`/`libnss-sss`/`libpam-sss` don't pull it in
+
+**Real collision found for `drew` specifically, not present for `testuser`**: a Grafana account
+already existed with login `drew` (created manually, unrelated to any of this SSO work) -- Grafana's
+`login` field is unique, so OAuth account creation for the LDAP identity failed outright until the
+old local account was deleted (see `homelab-apps` README for the Grafana side of this).
+
+**Migrating each NUC's actual SSH identity was the trickiest part**, since `nsswitch`'s `files sss`
+order means a local account always shadows an LDAP one of the same name -- `drew` the LDAP user was
+invisible for SSH specifically as long as local `drew` still existed. The safe sequence used on all
+three nodes, one at a time:
+1. Add an explicit `sudoers.d` rule for `drew` (`drew ALL=(ALL:ALL) ALL`) *before* touching the
+   account at all -- sudo access shouldn't depend on group membership carrying over correctly
+   through a rename, so it doesn't need to.
+2. **Rename, don't delete**, the local account: `usermod -l drew-local drew`. Instant, safe
+   rollback (`usermod -l drew drew-local`) if anything goes wrong -- the alternative, deleting it,
+   isn't reversible.
+3. `usermod -l` refuses to rename a user with any active process running under that UID --
+   including the very SSH session running the rename command itself, a chicken-and-egg problem for
+   renaming the account you're currently logged in as. Fixed by scheduling the rename (and the
+   home-directory chown, and an SSSD cache clear) via `systemd-run --on-active=30 ...` as a detached
+   transient unit, then disconnecting -- it fires after the session that scheduled it is already gone.
+4. `chown -R` the existing `/home/drew` to the LDAP uid, rather than starting fresh at a new path --
+   preserves everything already there (confirmed: `.bash_history`, `.ansible`, etc. all intact after
+   cutover).
+5. Verify with a real SSH login (not just `getent`) before moving to the next node.
+
+**The other real gotcha, only on greyskull-3**: `sss_ssh_authorizedkeys` silently returned nothing
+(exit 0, no output, no error anywhere) for a long stretch despite byte-identical config, package
+versions, and AppArmor/D-Bus state to the other two nodes -- confirmed via direct side-by-side
+comparison, all identical. AppArmor denials, D-Bus policy, and package versions were all
+conclusively ruled out. Eventually resolved after enough `systemctl stop sssd; rm -f
+/var/lib/sss/db/* /var/lib/sss/mc/*; systemctl start sssd` cycles (more than the other two nodes
+needed) plus a full reboot -- SSSD's cache on that node needed unusually persistent flushing to
+actually take the new config. Root cause not fully isolated; noted here honestly rather than
+claimed with false precision.
