@@ -41,13 +41,15 @@ resource "helm_release" "argocd" {
             - profile
             - email
       rbac:
-        # Granted against every plausible subject identifier (email, the
-        # "sub" UUID claim, and preferred_username) -- debugging which
-        # claim ArgoCD's RBAC enforcer actually matches against turned out
-        # to cost more back-and-forth than just covering all three.
-        # drew's own "sub" isn't known yet (assigned by Keycloak on first
-        # login/LDAP sync) -- email + username already cover it; add the
-        # sub explicitly too if it's ever worth narrowing down for real.
+        # ArgoCD's RBAC enforcer keys off the OIDC "sub" claim specifically
+        # (confirmed via server logs' PermissionDenied lines, which include
+        # the exact subject it checked against, for both testuser and
+        # drew) -- not email or preferred_username, despite ArgoCD's own
+        # docs example (`g, <email>, role:admin`) implying otherwise. The
+        # email/username lines below are dead weight kept only because
+        # they're already proven harmless; the `sub` line is what actually
+        # grants access. New users need their `sub` added here after a
+        # first login surfaces it in the server log.
         policy.csv: |
           p, testuser@homelab.local, applications, *, */*, allow
           p, 52d12818-10d2-4962-a9d9-2522ca5e02b0, applications, *, */*, allow
@@ -57,8 +59,10 @@ resource "helm_release" "argocd" {
           g, testuser, role:admin
           p, drewrichardson2@gmail.com, applications, *, */*, allow
           p, drew, applications, *, */*, allow
+          p, 191af683-ca80-4e80-ac16-db62fa0c8af6, applications, *, */*, allow
           g, drewrichardson2@gmail.com, role:admin
           g, drew, role:admin
+          g, 191af683-ca80-4e80-ac16-db62fa0c8af6, role:admin
       secret:
         extra:
           oidc.keycloak.clientSecret: ${var.argocd_oidc_client_secret}
