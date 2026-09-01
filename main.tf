@@ -45,6 +45,9 @@ resource "helm_release" "argocd" {
         # "sub" UUID claim, and preferred_username) -- debugging which
         # claim ArgoCD's RBAC enforcer actually matches against turned out
         # to cost more back-and-forth than just covering all three.
+        # drew's own "sub" isn't known yet (assigned by Keycloak on first
+        # login/LDAP sync) -- email + username already cover it; add the
+        # sub explicitly too if it's ever worth narrowing down for real.
         policy.csv: |
           p, testuser@homelab.local, applications, *, */*, allow
           p, 52d12818-10d2-4962-a9d9-2522ca5e02b0, applications, *, */*, allow
@@ -52,6 +55,10 @@ resource "helm_release" "argocd" {
           g, testuser@homelab.local, role:admin
           g, 52d12818-10d2-4962-a9d9-2522ca5e02b0, role:admin
           g, testuser, role:admin
+          p, drewrichardson2@gmail.com, applications, *, */*, allow
+          p, drew, applications, *, */*, allow
+          g, drewrichardson2@gmail.com, role:admin
+          g, drew, role:admin
       secret:
         extra:
           oidc.keycloak.clientSecret: ${var.argocd_oidc_client_secret}
